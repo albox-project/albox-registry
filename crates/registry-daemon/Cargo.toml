@@ -1,0 +1,17 @@
+[package]
+name = "registry-daemon"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "albox-registry"
+path = "src/main.rs"
+
+[dependencies]
+albox-ipc = { git = "https://github.com/albox-project/albox-ipc", rev = "b1ad625" }
+libc = "0.2"
+registry-core = { path = "../registry-core" }
+serde_json = "1"
+
+[dev-dependencies]
+rusqlite = { version = "0.32", default-features = false }
