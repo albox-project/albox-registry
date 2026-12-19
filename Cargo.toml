@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/registry-core", "crates/registry-daemon"]
+members = ["crates/registry-core", "crates/registry-daemon", "crates/alboxregctl"]
 resolver = "2"
 
 [profile.release]

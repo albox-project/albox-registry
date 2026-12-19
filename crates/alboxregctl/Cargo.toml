@@ -1,0 +1,20 @@
+[package]
+name = "alboxregctl"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "alboxregctl"
+path = "src/main.rs"
+
+[dependencies]
+albox-ipc = { git = "https://github.com/albox-project/albox-ipc", rev = "7c6b16f751f3d85df135907db172adfd800efb09" }
+libc = "0.2"
+serde_json = "1"
+
+[dev-dependencies]
+registry-daemon = { path = "../registry-daemon" }
+registry-core = { path = "../registry-core" }
+albox-ipc = { git = "https://github.com/albox-project/albox-ipc", rev = "7c6b16f751f3d85df135907db172adfd800efb09" }
+libc = "0.2"
+serde_json = "1"

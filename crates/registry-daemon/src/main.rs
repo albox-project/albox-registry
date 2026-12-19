@@ -1,5 +1,5 @@
-mod server;
 use registry_core::decl::{check_path, default_decl_dir};
+use registry_daemon::server;
 use std::path::PathBuf;
 fn main() {
     if let Err(e) = run() {
