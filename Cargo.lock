@@ -27,11 +27,12 @@ dependencies = [
 [[package]]
 name = "albox-ipc"
 version = "0.1.0"
-source = "git+https://github.com/albox-project/albox-ipc?rev=b1ad625#b1ad625239705bd519aaaf1ee21141a031398961"
+source = "git+https://github.com/albox-project/albox-ipc?rev=7c6b16f751f3d85df135907db172adfd800efb09#7c6b16f751f3d85df135907db172adfd800efb09"
 dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "toml",
 ]
 
 [[package]]

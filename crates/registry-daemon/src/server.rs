@@ -1,231 +1,166 @@
-use albox_ipc::{Connection, Server};
+use albox_ipc::{BusClient, Error, Kind};
 use registry_core::{
-    broker::{self, Shared},
+    acl::may_read,
     decl::validate_declarations,
+    service::{self, RegistryState},
+    store::StoreError,
 };
 use serde_json::{json, Value};
-use std::{
-    fs,
-    os::unix::fs::{FileTypeExt, PermissionsExt},
-    path::PathBuf,
-    sync::{Arc, Mutex},
-    thread,
-    time::Duration,
-};
-
+use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 pub struct Config {
     pub decl_dir: PathBuf,
     pub db: PathBuf,
-    pub socket: PathBuf,
-    pub dispatcher: PathBuf,
+    pub bus: PathBuf,
+    pub allow_nonroot_owner: bool,
 }
 pub fn serve(cfg: Config) -> Result<(), String> {
-    let result = validate_declarations(&cfg.decl_dir, false)
+    let initial = validate_declarations(&cfg.decl_dir, cfg.allow_nonroot_owner)
         .map_err(|e| e.to_string())
-        .and_then(|d| {
-            broker::RegistryState::open(d, &cfg.db, cfg.dispatcher.clone())
-                .map_err(|e| e.to_string())
-        });
-    let shared: Shared = match result {
-        Ok(s) => Arc::new(Mutex::new(s)),
+        .and_then(|d| RegistryState::open(d, &cfg.db).map_err(|e| e.to_string()));
+    let mut client = BusClient::connect(
+        &cfg.bus,
+        "com.albox.system.registry",
+        Duration::from_secs(10),
+    )
+    .map_err(|e| e.to_string())?;
+    let mut subs: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut startup_error = None;
+    let mut state = match initial {
+        Ok(s) => Some(s),
         Err(e) => {
             eprintln!("registry startup degraded: {e}");
-            return serve_degraded(cfg.socket, e);
+            startup_error = Some(e);
+            None
         }
     };
-    if let Some(p) = cfg.socket.parent() {
-        fs::create_dir_all(p).map_err(|e| e.to_string())?
-    }
-    if cfg.socket.exists() {
-        let m = fs::symlink_metadata(&cfg.socket).map_err(|e| e.to_string())?;
-        if m.file_type().is_socket() {
-            fs::remove_file(&cfg.socket).map_err(|e| e.to_string())?
-        } else {
-            return Err("socket path exists and is not a socket".into());
-        }
-    }
-    let server = Server::bind(&cfg.socket, Duration::from_secs(5)).map_err(|e| e.to_string())?;
-    fs::set_permissions(&cfg.socket, fs::Permissions::from_mode(0o666))
-        .map_err(|e| e.to_string())?;
     loop {
-        match server.accept(Duration::from_secs(1)) {
-            Ok(conn) => {
-                let state = shared.clone();
-                thread::spawn(move || serve_connection(conn, state));
-            }
-            Err(_) => continue,
-        }
-    }
-}
-fn serve_degraded(socket: PathBuf, error: String) -> Result<(), String> {
-    if let Some(p) = socket.parent() {
-        fs::create_dir_all(p).map_err(|e| e.to_string())?
-    }
-    if socket.exists() {
-        let m = fs::symlink_metadata(&socket).map_err(|e| e.to_string())?;
-        if m.file_type().is_socket() {
-            fs::remove_file(&socket).map_err(|e| e.to_string())?
-        } else {
-            return Err("socket path exists and is not a socket".into());
-        }
-    }
-    let server = Server::bind(&socket, Duration::from_secs(5)).map_err(|e| e.to_string())?;
-    fs::set_permissions(&socket, fs::Permissions::from_mode(0o666)).map_err(|e| e.to_string())?;
-    loop {
-        if let Ok(c) = server.accept(Duration::from_secs(1)) {
-            if let Ok(r) = c.receive() {
-                let code = error.split(":").next().unwrap_or("registry_corrupt");
-                let _ = c.reply_error(r.message.id, &r.message.op, code, &error);
-            }
-        }
-    }
-}
-pub fn serve_connection(c: Connection, state: Shared) {
-    serve_connection_as(c, state, None)
-}
-#[doc(hidden)]
-pub fn serve_connection_as(c: Connection, state: Shared, test_uid: Option<u32>) {
-    let peer = c.peer();
-    let uid = test_uid.unwrap_or(peer.uid);
-    loop {
-        let r = match c.receive() {
-            Ok(x) => x,
-            Err(_) => return,
+        let req = match client.recv(Duration::from_secs(1)) {
+            Ok(m) => m,
+            Err(Error::Timeout) => continue,
+            Err(e) => return Err(format!("broker closed: {e}")),
         };
-        if r.message.op == "subscribe" {
-            if subscribe(&c, &state, uid, peer.pid, r.message.id, &r.message.payload).is_err() {
-                return;
+        if req.kind != Kind::Request {
+            continue;
+        }
+        let Some(caller) = req.from.as_deref() else {
+            client
+                .reply_error(&req, "permission_denied", "request has no caller")
+                .map_err(|e| e.to_string())?;
+            continue;
+        };
+        if state.is_none() {
+            let msg = startup_error
+                .as_deref()
+                .unwrap_or("registry startup failed");
+            let code = msg.split(':').next().unwrap_or("registry_corrupt");
+            client
+                .reply_error(&req, code, msg)
+                .map_err(|e| e.to_string())?;
+            continue;
+        }
+        if req.op == "subscribe" {
+            let s = state.as_ref().unwrap();
+            let keys: Vec<String> = match req
+                .payload
+                .get("keys")
+                .and_then(Value::as_array)
+                .and_then(|a| a.iter().map(|x| x.as_str().map(str::to_owned)).collect())
+            {
+                Some(x) => x,
+                None => {
+                    client
+                        .reply_error(&req, "invalid_request", "missing keys")
+                        .map_err(|e| e.to_string())?;
+                    continue;
+                }
+            };
+            let mut denied = None;
+            for k in &keys {
+                match s.decls.items.get(k) {
+                    None => {
+                        denied = Some(("unknown_key", "unknown key"));
+                        break;
+                    }
+                    Some(d) if !may_read(caller, &d.property) => {
+                        denied = Some(("permission_denied", "read denied"));
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            if let Some((c, m)) = denied {
+                client.reply_error(&req, c, m).map_err(|e| e.to_string())?;
+                continue;
+            }
+            if !subs.contains_key(caller) && subs.len() >= 64 {
+                client
+                    .reply_error(&req, "too_many_subscribers", "subscriber limit reached")
+                    .map_err(|e| e.to_string())?;
+                continue;
+            }
+            let snapshot = match service::snapshot(s, &keys) {
+                Ok(x) => x,
+                Err((c, m)) => {
+                    client
+                        .reply_error(&req, &c, &m)
+                        .map_err(|e| e.to_string())?;
+                    continue;
+                }
+            };
+            let mut catch = Vec::new();
+            let mut gap = false;
+            if let (Some(epoch), Some(seq)) = (
+                req.payload["epoch"].as_u64(),
+                req.payload["after_seq"].as_u64(),
+            ) {
+                match service::events_for(&s.events, epoch, seq, &keys) {
+                    Ok(v) => catch = v,
+                    Err(_) => gap = true,
+                }
+            }
+            let mut reply = snapshot;
+            reply["gap"] = json!(gap);
+            client.reply(&req, reply).map_err(|e| e.to_string())?;
+            subs.insert(caller.to_owned(), keys);
+            for ev in catch {
+                client
+                    .send_event(caller, "changed", ev)
+                    .map_err(|e| e.to_string())?
             }
             continue;
         }
-        match broker::handle(&state, uid, peer.pid, &r.message.op, r.message.payload) {
-            Ok(v) => {
-                if c.reply(r.message.id, &r.message.op, v, None).is_err() {
-                    return;
-                }
+        if req.op == "unsubscribe" {
+            subs.remove(caller);
+            client.reply(&req, json!({})).map_err(|e| e.to_string())?;
+            continue;
+        }
+        let result = {
+            let s = state.as_mut().unwrap();
+            service::handle(s, caller, &req.op, req.payload.clone())
+        };
+        let (reply, event) = match result {
+            Ok(v) => v,
+            Err((c, m)) => {
+                client
+                    .reply_error(&req, &c, &m)
+                    .map_err(|e| e.to_string())?;
+                continue;
             }
-            Err((code, msg)) => {
-                if c.reply_error(r.message.id, &r.message.op, &code, &msg)
-                    .is_err()
-                {
-                    return;
+        };
+        client.reply(&req, reply).map_err(|e| e.to_string())?;
+        if let Some(event) = event {
+            for (id, keys) in &subs {
+                if keys.iter().any(|k| event.data["key"] == *k) {
+                    let payload = json!({"epoch":event.epoch,"seq":event.seq,"data":event.data});
+                    client
+                        .send_event(id, "changed", payload)
+                        .map_err(|e| e.to_string())?
                 }
             }
         }
     }
 }
-fn subscribe(
-    c: &Connection,
-    state: &Shared,
-    uid: u32,
-    pid: i32,
-    id: u64,
-    p: &Value,
-) -> Result<(), String> {
-    let keys: Vec<String> = p
-        .get("keys")
-        .and_then(Value::as_array)
-        .ok_or("missing keys")?
-        .iter()
-        .map(|v| v.as_str().map(str::to_owned).ok_or("invalid key"))
-        .collect::<Result<_, _>>()?;
-    let (initial, epoch, mut seq, prior, gap) = {
-        let s = state.lock().map_err(|_| "state lock")?;
-        if !matches!(uid, 0 | 1500 | 1501) {
-            c.reply_error(id, "subscribe", "permission_denied", "peer uid denied")
-                .ok();
-            return Err("uid".into());
-        }
-        for k in &keys {
-            let d = match s.decls.items.get(k) {
-                Some(d) => d,
-                None => {
-                    c.reply_error(id, "subscribe", "unknown_key", k).ok();
-                    return Err("unknown".into());
-                }
-            };
-            let lookup = registry_core::acl::Dispatcher {
-                socket: s.dispatcher.clone(),
-            };
-            if let Err(e) = registry_core::acl::authorize(
-                uid,
-                pid,
-                "subscribe",
-                k,
-                d.property.write_access == "root",
-                &lookup,
-                &registry_core::acl::ProcStat,
-            ) {
-                c.reply_error(id, "subscribe", "permission_denied", &e).ok();
-                return Err(e);
-            }
-        }
-        let initial = match broker::snapshot(&s, &keys) {
-            Ok(v) => v,
-            Err((code, msg)) => {
-                let _ = c.reply_error(id, "subscribe", &code, &msg);
-                return Err(msg);
-            }
-        };
-        let head = s.events.head();
-        let mut gap = false;
-        let mut prior = Vec::new();
-        if let (Some(e), Some(q)) = (
-            p.get("epoch").and_then(Value::as_u64),
-            p.get("after_seq").and_then(Value::as_u64),
-        ) {
-            match broker::catchup(&s.events, e, q) {
-                Ok(v) => {
-                    prior = v;
-                }
-                Err(_) => gap = true,
-            }
-        }
-        (initial, head.epoch, head.seq, prior, gap)
-    };
-    let mut reply = initial;
-    reply["gap"] = json!(gap);
-    if c.reply(id, "subscribe", reply, None).is_err() {
-        return Err("reply failed".into());
-    }
-    for ev in prior {
-        if keys.iter().any(|k| ev["data"]["key"] == *k) {
-            let _ = c.send_event("changed", ev);
-        }
-    }
-    loop {
-        thread::sleep(Duration::from_millis(100));
-        let (cur_epoch, cur_seq, events, gap) = {
-            let s = match state.lock() {
-                Ok(x) => x,
-                Err(_) => return Err("state lock".into()),
-            };
-            let h = s.events.head();
-            if h.epoch != epoch {
-                return {
-                    let _ = c.send_event("gap", json!({"epoch":h.epoch,"seq":h.seq}));
-                    Ok(())
-                };
-            }
-            if h.seq <= seq {
-                continue;
-            }
-            match broker::catchup(&s.events, epoch, seq) {
-                Ok(ev) => (h.epoch, h.seq, ev, false),
-                Err(_) => (h.epoch, h.seq, Vec::new(), true),
-            }
-        };
-        if gap {
-            let _ = c.send_event("gap", json!({"epoch":cur_epoch,"seq":cur_seq}));
-            return Ok(());
-        }
-        for ev in events {
-            if keys.iter().any(|k| ev["data"]["key"] == *k) {
-                if c.send_event("changed", ev.clone()).is_err() {
-                    return Err("event send failed".into());
-                }
-            }
-        }
-        seq = cur_seq;
-    }
+#[allow(dead_code)]
+fn _store_code(e: StoreError) -> String {
+    e.code.into()
 }

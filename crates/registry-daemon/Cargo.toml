@@ -8,7 +8,7 @@ name = "albox-registry"
 path = "src/main.rs"
 
 [dependencies]
-albox-ipc = { git = "https://github.com/albox-project/albox-ipc", rev = "b1ad625" }
+albox-ipc = { git = "https://github.com/albox-project/albox-ipc", rev = "7c6b16f751f3d85df135907db172adfd800efb09" }
 libc = "0.2"
 registry-core = { path = "../registry-core" }
 serde_json = "1"

@@ -1,15 +1,9 @@
 # albox-registry
 
-Preference declaration validation and a Unix-socket registry service for Albox.
-Declarations are TOML files named `/etc/albox-preference/<owner>.toml`; use
-`albox-registry check --allow-nonroot-owner DIR` while constructing an image, and
-`albox-registry check DIR` from the daemon. The daemon stores every value in
-SQLite at `/mnt/data/albox/registry/registry.db`, using rollback journaling,
-` synchronous=FULL`, and mode 0600. `meta.boot_id` records
-`/proc/sys/kernel/random/boot_id`; temporary keys persist across service restarts
-in one device boot and reset atomically to their declared defaults at the next
-boot. Persistent keys do not reset. `meta.event_epoch` advances at each service
-start, so subscribers can detect a restart and obtain a fresh snapshot.
+The registry loads one declaration file per owner from `/etc/albox-preference/<owner>.toml`. Each file is a TOML map of quoted flat keys such as `"display.brightness"`; declarations include a value type, default, read policy, optional caller-ID write/read lists, version, and breaking-change flag. App IDs in access lists must correspond to installed apps with a regular `app.toml` under the supplied apps root when image validation uses `check --apps-root DIR`.
 
-`albox-registry serve` starts the service. `get KEY` and `set KEY VALUE` use
-only IPC; JSON values are parsed first, and unquoted non-JSON input is a string.
+`albox-registry check [--allow-nonroot-owner] [--apps-root DIR] DIR` validates declarations. `albox-registry serve [--decl-dir DIR] [--db PATH] [--bus PATH]` joins the IPC broker as `com.albox.system.registry` (default `/run/albox/ipc-broker.sock`). Clients use broker `get`, `set`, `list`, `subscribe`, and `unsubscribe` requests addressed to that ID. The broker supplies the caller ID; the registry never performs process identity lookups. Empty write lists are root-only. Read is explicitly public or private; private access can be granted to listed IDs. Catch-up and live change events are filtered by the checked subscription key list.
+
+Values are stored in SQLite at `/mnt/data/albox/registry/registry.db` with rollback journaling, `synchronous=FULL`, a 0700 directory, and a 0600 file. `meta.boot_id` records the system boot ID; temporary values survive service restarts within a boot and reset atomically at the next boot. Persistent values do not reset. `meta.event_epoch` advances at each service start. The v1 database remains `user_version=1`; a missing value-version column is added transactionally with default 1 for rollback compatibility. A breaking declaration version increase resets its value once; non-breaking changes preserve values.
+
+A subscriber keyed by ID survives that app's restart. A client that subscribes must send `subscribe` (replace) or `unsubscribe` at start. Two packages shipping the same `<owner>.toml` are rejected by the rootfs file-conflict check.

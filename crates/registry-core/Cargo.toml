@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-albox-ipc = { git = "https://github.com/albox-project/albox-ipc", rev = "b1ad625" }
+albox-ipc = { git = "https://github.com/albox-project/albox-ipc", rev = "7c6b16f751f3d85df135907db172adfd800efb09" }
 libc = "0.2"
 regex = "1"
 rusqlite = "0.32"

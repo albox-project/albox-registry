@@ -93,7 +93,7 @@ impl RegistryStore {
             .map_err(|e| err("registry_corrupt", e))?;
         conn.busy_timeout(std::time::Duration::from_millis(500))
             .map_err(map_err)?;
-        if existed {
+        if existed && path.metadata().map(|m| m.len() > 0).unwrap_or(false) {
             let check: String = conn
                 .query_row("PRAGMA quick_check", [], |r| r.get(0))
                 .map_err(map_err)?;
@@ -103,13 +103,23 @@ impl RegistryStore {
             let version: i64 = conn
                 .query_row("PRAGMA user_version", [], |r| r.get(0))
                 .map_err(map_err)?;
-            let nonempty = conn
+            let has_tables: bool = conn
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table')",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(map_err)?;
+            let nonempty = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name IN ('meta','prefs'))",
                     [],
                     |r| r.get::<_, bool>(0),
                 )
                 .map_err(map_err)?;
+            if has_tables && !nonempty {
+                return Err(err("registry_corrupt", "schema mismatch"));
+            }
             if nonempty && version != 1 {
                 return Err(err(
                     "registry_corrupt",
@@ -127,6 +137,20 @@ impl RegistryStore {
             .map_err(map_err)?;
         let tx = conn.unchecked_transaction().map_err(map_err)?;
         tx.execute_batch("CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS prefs(key TEXT PRIMARY KEY,type_tag TEXT NOT NULL,value_json TEXT NOT NULL,revision INTEGER NOT NULL,updated_at INTEGER NOT NULL); PRAGMA user_version=1;").map_err(map_err)?;
+        let columns: Vec<String> = {
+            let mut q = tx.prepare("PRAGMA table_info(prefs)").map_err(map_err)?;
+            let rows = q
+                .query_map([], |r| r.get::<_, String>(1))
+                .map_err(map_err)?;
+            let values = rows.collect::<Result<Vec<_>, _>>().map_err(map_err)?;
+            drop(q);
+            values
+        };
+        let has_version = columns.iter().any(|name| name == "version");
+        if !has_version {
+            tx.execute_batch("ALTER TABLE prefs ADD COLUMN version INTEGER NOT NULL DEFAULT 1")
+                .map_err(map_err)?;
+        }
         let old_boot: Option<String> = tx
             .query_row("SELECT value FROM meta WHERE key='boot_id'", [], |r| {
                 r.get(0)
@@ -152,22 +176,33 @@ impl RegistryStore {
         let mut mismatch = HashMap::new();
         for (key, d) in &decls.items {
             let p = &d.property;
-            let row: Option<(String, String, i64)> = tx
+            let row: Option<(String, String, i64, u32)> = tx
                 .query_row(
-                    "SELECT type_tag,value_json,revision FROM prefs WHERE key=?1",
+                    "SELECT type_tag,value_json,revision,version FROM prefs WHERE key=?1",
                     [key],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
                 .optional()
                 .map_err(map_err)?;
             match row {
                 None => {
-                    tx.execute("INSERT INTO prefs(key,type_tag,value_json,revision,updated_at) VALUES(?1,?2,?3,1,?4)",params![key,p.type_tag(),p.json_default().to_string(),now]).map_err(map_err)?;
+                    tx.execute("INSERT INTO prefs(key,type_tag,value_json,revision,updated_at,version) VALUES(?1,?2,?3,1,?4,?5)",params![key,p.type_tag(),p.json_default().to_string(),now,p.version]).map_err(map_err)?;
                 }
-                Some((_tag, _json, rev)) if p.persistence == "temporary" && new_boot => {
-                    tx.execute("UPDATE prefs SET type_tag=?2,value_json=?3,revision=?4,updated_at=?5 WHERE key=?1",params![key,p.type_tag(),p.json_default().to_string(),rev+1,now]).map_err(map_err)?;
+                Some((_tag, _json, rev, _version)) if p.persistence == "temporary" && new_boot => {
+                    tx.execute("UPDATE prefs SET type_tag=?2,value_json=?3,revision=?4,updated_at=?5,version=?6 WHERE key=?1",params![key,p.type_tag(),p.json_default().to_string(),rev+1,now,p.version]).map_err(map_err)?;
                 }
-                Some((tag, json, _)) => {
+                Some((tag, json, rev, version)) => {
+                    if p.version > version && p.breaking_change {
+                        tx.execute("UPDATE prefs SET type_tag=?2,value_json=?3,revision=?4,updated_at=?5,version=?6 WHERE key=?1",params![key,p.type_tag(),p.json_default().to_string(),rev+1,now,p.version]).map_err(map_err)?;
+                        continue;
+                    }
+                    if p.version != version {
+                        tx.execute(
+                            "UPDATE prefs SET version=?2 WHERE key=?1",
+                            params![key, p.version],
+                        )
+                        .map_err(map_err)?;
+                    }
                     let parsed = serde_json::from_str::<Value>(&json);
                     if tag != p.type_tag()
                         || match parsed.as_ref() {
@@ -237,7 +272,7 @@ impl RegistryStore {
             .optional()
             .map_err(map_err)?;
         let revision = old.unwrap_or(0) as u64 + 1;
-        self.conn.execute("INSERT INTO prefs(key,type_tag,value_json,revision,updated_at) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(key) DO UPDATE SET type_tag=excluded.type_tag,value_json=excluded.value_json,revision=excluded.revision,updated_at=excluded.updated_at",params![key,p.type_tag(),value.to_string(),revision,now()]).map_err(map_err)?;
+        self.conn.execute("INSERT INTO prefs(key,type_tag,value_json,revision,updated_at,version) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(key) DO UPDATE SET type_tag=excluded.type_tag,value_json=excluded.value_json,revision=excluded.revision,updated_at=excluded.updated_at,version=excluded.version",params![key,p.type_tag(),value.to_string(),revision,now(),p.version]).map_err(map_err)?;
         self.mismatch.remove(key);
         Ok(Entry {
             value,
