@@ -1,0 +1,3 @@
+id = "com.albox.system.registry"
+exe = "/usr/bin/albox-registry"
+uid = 1501
