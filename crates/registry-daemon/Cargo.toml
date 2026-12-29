@@ -11,7 +11,7 @@ name = "albox-registry"
 path = "src/main.rs"
 
 [dependencies]
-albox-ipc = "0.2.1"
+albox-ipc = "0.2.2"
 albox-registry-api = { path = "../albox-registry-api" }
 libc = "0.2"
 registry-core = { path = "../registry-core" }
