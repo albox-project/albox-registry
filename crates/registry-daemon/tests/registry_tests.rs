@@ -74,6 +74,30 @@ fn running(r: &std::path::Path, bus: PathBuf) -> thread::JoinHandle<()> {
         let _ = server::serve(c);
     })
 }
+fn start_broker_with_ids(
+    bus: &std::path::Path,
+    ids: &std::path::Path,
+    max_connections: usize,
+) -> Broker {
+    let uid = unsafe { libc::getuid() };
+    let mut cfg = BrokerConfig::new(bus, ids);
+    cfg.root_uid = uid;
+    cfg.trusted_owner = uid;
+    cfg.max_connections = max_connections;
+    Broker::start(cfg).unwrap()
+}
+fn wait_req(c: &mut BusClient, op: &str, p: serde_json::Value) -> Result<albox_ipc::Message, Error> {
+    let deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        match req(c, op, p.clone()) {
+            Err(Error::Remote { ref code, .. }) if code == "target_unavailable" => {
+                assert!(Instant::now() < deadline, "registry never became ready");
+                thread::sleep(Duration::from_millis(25));
+            }
+            other => return other,
+        }
+    }
+}
 fn req(c: &mut BusClient, op: &str, p: serde_json::Value) -> Result<albox_ipc::Message, Error> {
     c.request("com.albox.system.registry", op, p, Duration::from_secs(2))
 }
@@ -299,8 +323,8 @@ fn subscribe_routed() {
     drop(other);
     drop(root);
     b.shutdown();
-    fs::remove_dir_all(r.join("ids")).unwrap();
-    let (bus2, b2) = broker(&r);
+    let r2 = temp("routed-b2");
+    let (bus2, b2) = broker(&r2);
     let _s2 = running(&r, bus2.clone());
     thread::sleep(Duration::from_millis(100));
     let _root2 = BusClient::connect(&bus2, "root", Duration::from_secs(2), unsafe { libc::geteuid() }).unwrap();
@@ -373,13 +397,22 @@ fn subscriber_limit_and_replacement() {
     .unwrap();
     drop(clients);
     b.shutdown();
+    thread::sleep(Duration::from_millis(300));
     assert!(
-        worker.is_finished() || {
-            thread::sleep(Duration::from_millis(100));
-            worker.is_finished()
-        }
+        !worker.is_finished(),
+        "registry must stay alive after broker shutdown"
     );
-    worker.join().expect("registry exits on broker shutdown");
+    let b2 = start_broker_with_ids(&bus, &ids, 80);
+    let mut sub0 = BusClient::connect(
+        &bus,
+        "com.albox.system.sub-00",
+        Duration::from_secs(2),
+        unsafe { libc::geteuid() },
+    )
+    .unwrap();
+    wait_req(&mut sub0, "subscribe", json!({"keys":["demo.group.public"]})).unwrap();
+    drop(sub0);
+    b2.shutdown();
     println!("REGISTRY_SUBSCRIBER_LIMIT PASS");
 }
 #[test]
@@ -394,12 +427,11 @@ fn wait_or_die() {
     let worker = running(&r2, bus.clone());
     thread::sleep(Duration::from_millis(150));
     b.shutdown();
-    let closed = Instant::now();
-    while !worker.is_finished() && closed.elapsed() < Duration::from_secs(3) {
-        thread::sleep(Duration::from_millis(20));
-    }
-    assert!(worker.is_finished(), "serve must stop when broker closes");
-    worker.join().expect("server exits cleanly");
+    thread::sleep(Duration::from_millis(300));
+    assert!(
+        !worker.is_finished(),
+        "serve must stay alive when broker closes"
+    );
     println!("REGISTRY_WAIT_OR_DIE PASS")
 }
 
@@ -422,4 +454,259 @@ fn wrong_broker_uid_fails_closed() {
         err.contains("unexpected peer uid"),
         "unexpected error: {err}"
     );
+}
+
+#[test]
+fn daemon_process_reconnects_and_honors_sigterm() {
+    use std::os::unix::process::ExitStatusExt;
+
+    if std::env::var_os("ALBOX_T987_DAEMON_CHILD").is_some() {
+        let dir = PathBuf::from(std::env::var_os("ALBOX_T987_DIR").unwrap());
+        let bus = PathBuf::from(std::env::var_os("ALBOX_T987_BUS").unwrap());
+        let _ = server::serve(config(&dir, bus));
+        return;
+    }
+
+    struct ChildGuard(Option<std::process::Child>);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            if let Some(mut c) = self.0.take() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        }
+    }
+
+    let r = temp("reconnect-proc");
+    let bus = r.join("bus.sock");
+    let ids = r.join("ids");
+    fs::create_dir(&ids).unwrap();
+    let uid = unsafe { libc::getuid() };
+    let exe = std::env::current_exe().unwrap();
+    for id in ["com.albox.system.registry", "com.albox.system.reader"] {
+        identity(&ids, id, &exe, uid);
+    }
+    let b1 = start_broker_with_ids(&bus, &ids, 32);
+
+    let child = std::process::Command::new(&exe)
+        .arg("--exact")
+        .arg("daemon_process_reconnects_and_honors_sigterm")
+        .env("ALBOX_T987_DAEMON_CHILD", "1")
+        .env("ALBOX_T987_DIR", &r)
+        .env("ALBOX_T987_BUS", &bus)
+        .spawn()
+        .unwrap();
+    let mut guard = ChildGuard(Some(child));
+    let pid = guard.0.as_ref().unwrap().id();
+
+    let mut root =
+        BusClient::connect(&bus, "root", Duration::from_secs(2), unsafe { libc::geteuid() })
+            .unwrap();
+    let mut reader = BusClient::connect(
+        &bus,
+        "com.albox.system.reader",
+        Duration::from_secs(2),
+        unsafe { libc::geteuid() },
+    )
+    .unwrap();
+    wait_req(&mut root, "get", json!({"key":"demo.group.public"})).unwrap();
+
+    req(&mut root, "set", json!({"key":"demo.group.public","value":42})).unwrap();
+    assert_eq!(
+        req(&mut reader, "get", json!({"key":"demo.group.public"}))
+            .unwrap()
+            .payload["value"],
+        42
+    );
+    let sub1 = req(
+        &mut reader,
+        "subscribe",
+        json!({"keys":["demo.group.public"]}),
+    )
+    .unwrap()
+    .payload;
+    let before_epoch = sub1["epoch"].as_u64().unwrap();
+    let seq = sub1["seq"].as_u64().unwrap();
+    req(&mut root, "set", json!({"key":"demo.group.public","value":43})).unwrap();
+    let ev1 = reader.recv(Duration::from_secs(2)).unwrap();
+    assert_eq!(ev1.op, "changed");
+    assert_eq!(ev1.payload["epoch"], before_epoch);
+    assert_eq!(ev1.payload["seq"], seq + 1);
+    assert_eq!(ev1.payload["data"]["key"], "demo.group.public");
+    assert_eq!(ev1.payload["data"]["value"], 43);
+
+    drop(root);
+    drop(reader);
+    b1.shutdown();
+    thread::sleep(Duration::from_millis(300));
+    assert!(
+        guard.0.as_mut().unwrap().try_wait().unwrap().is_none(),
+        "daemon process must stay alive after broker shutdown"
+    );
+
+    let b2 = start_broker_with_ids(&bus, &ids, 32);
+    let mut root2 =
+        BusClient::connect(&bus, "root", Duration::from_secs(2), unsafe { libc::geteuid() })
+            .unwrap();
+    let got2 = wait_req(&mut root2, "get", json!({"key":"demo.group.public"})).unwrap();
+    assert_eq!(got2.payload["value"], 43);
+
+    let mut reader2 = BusClient::connect(
+        &bus,
+        "com.albox.system.reader",
+        Duration::from_secs(2),
+        unsafe { libc::geteuid() },
+    )
+    .unwrap();
+    req(&mut root2, "set", json!({"key":"demo.group.public","value":44})).unwrap();
+    assert!(matches!(
+        reader2.recv(Duration::from_millis(150)),
+        Err(Error::Timeout)
+    ));
+
+    let sub2 = req(
+        &mut reader2,
+        "subscribe",
+        json!({"keys":["demo.group.public"]}),
+    )
+    .unwrap()
+    .payload;
+    assert_eq!(sub2["epoch"].as_u64().unwrap(), before_epoch);
+    assert_eq!(sub2["gap"], false);
+
+    req(&mut root2, "set", json!({"key":"demo.group.public","value":45})).unwrap();
+    let ev2 = reader2.recv(Duration::from_secs(2)).unwrap();
+    assert_eq!(ev2.op, "changed");
+    assert_eq!(ev2.from.as_deref(), Some("com.albox.system.registry"));
+    assert_eq!(ev2.payload["epoch"], before_epoch);
+    assert_eq!(ev2.payload["data"]["key"], "demo.group.public");
+    assert_eq!(ev2.payload["data"]["value"], 45);
+    assert!(guard.0.as_mut().unwrap().try_wait().unwrap().is_none());
+
+    drop(root2);
+    drop(reader2);
+    b2.shutdown();
+    thread::sleep(Duration::from_millis(300));
+    assert!(
+        guard.0.as_mut().unwrap().try_wait().unwrap().is_none(),
+        "daemon must stay alive during reconnect outage"
+    );
+
+    unsafe {
+        libc::kill(pid as libc::pid_t, libc::SIGTERM);
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let status = loop {
+        if let Some(s) = guard.0.as_mut().unwrap().try_wait().unwrap() {
+            guard.0 = None;
+            break s;
+        }
+        assert!(Instant::now() < deadline, "daemon did not exit on SIGTERM");
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(status.signal(), Some(libc::SIGTERM));
+    println!("REGISTRY_RECONNECT PASS");
+    println!("REGISTRY_DAEMON_SIGTERM PASS");
+}
+
+#[test]
+fn degraded_state_survives_broker_restart() {
+    let r = temp("degraded-reconnect");
+    let bus = r.join("bus.sock");
+    let ids = r.join("ids");
+    fs::create_dir(&ids).unwrap();
+    let uid = unsafe { libc::getuid() };
+    let exe = std::env::current_exe().unwrap();
+    identity(&ids, "com.albox.system.registry", &exe, uid);
+    identity(&ids, "com.albox.system.reader", &exe, uid);
+    let b1 = start_broker_with_ids(&bus, &ids, 32);
+
+    let bad_decl = r.join("bad_decl");
+    fs::create_dir_all(&bad_decl).unwrap();
+    fs::write(bad_decl.join("broken.toml"), "not valid = [toml").unwrap();
+    let cfg = server::Config {
+        decl_dir: bad_decl,
+        db: r.join("registry.db"),
+        bus: bus.clone(),
+        allow_nonroot_owner: true,
+        broker_uid: unsafe { libc::geteuid() },
+    };
+    let worker = thread::spawn(move || {
+        let _ = server::serve(cfg);
+    });
+
+    let mut c1 = BusClient::connect(
+        &bus,
+        "com.albox.system.reader",
+        Duration::from_secs(2),
+        unsafe { libc::geteuid() },
+    )
+    .unwrap();
+    let err1 = wait_req(&mut c1, "get", json!({"key":"demo.group.public"})).unwrap_err();
+    let (code1, msg1) = match err1 {
+        Error::Remote { code, message } => (code, message),
+        other => panic!("expected remote error, got {other:?}"),
+    };
+    assert_eq!(code1, "registry_bad_declaration");
+    drop(c1);
+    b1.shutdown();
+    thread::sleep(Duration::from_millis(300));
+    assert!(!worker.is_finished());
+
+    let b2 = start_broker_with_ids(&bus, &ids, 32);
+    let mut c2 = BusClient::connect(
+        &bus,
+        "com.albox.system.reader",
+        Duration::from_secs(2),
+        unsafe { libc::geteuid() },
+    )
+    .unwrap();
+    let err2 = wait_req(&mut c2, "get", json!({"key":"demo.group.public"})).unwrap_err();
+    let (code2, msg2) = match err2 {
+        Error::Remote { code, message } => (code, message),
+        other => panic!("expected remote error, got {other:?}"),
+    };
+    assert_eq!(code2, code1);
+    assert_eq!(msg2, msg1);
+    drop(c2);
+    b2.shutdown();
+    println!("REGISTRY_DEGRADED_RECONNECT PASS");
+}
+
+#[test]
+fn send_failure_does_not_exit_daemon() {
+    let r = temp("send-failure");
+    let (bus, b) = broker(&r);
+    let d = r.join("decl");
+    fs::create_dir_all(&d).unwrap();
+    let mut decl = String::new();
+    for i in 0..22 {
+        decl.push_str(&format!("\"big.k{i}\"={{type='string',default='',read='public'}}\n"));
+    }
+    fs::write(d.join("big.toml"), decl).unwrap();
+    let cfg = server::Config {
+        decl_dir: d,
+        db: r.join("registry.db"),
+        bus: bus.clone(),
+        allow_nonroot_owner: true,
+        broker_uid: unsafe { libc::geteuid() },
+    };
+    let worker = thread::spawn(move || {
+        let _ = server::serve(cfg);
+    });
+    let mut root =
+        BusClient::connect(&bus, "root", Duration::from_secs(2), unsafe { libc::geteuid() })
+            .unwrap();
+    wait_req(&mut root, "get", json!({"key":"big.big.k0"})).unwrap();
+    let val = "x".repeat(3500);
+    for i in 0..22 {
+        req(&mut root, "set", json!({"key": format!("big.big.k{i}"), "value": val})).unwrap();
+    }
+    let _ = req(&mut root, "list", json!({}));
+    assert!(!worker.is_finished(), "daemon must not exit on send failure");
+    let got = wait_req(&mut root, "get", json!({"key":"big.big.k0"})).unwrap();
+    assert_eq!(got.payload["value"], val);
+    drop(root);
+    b.shutdown();
+    println!("REGISTRY_SEND_FAILURE PASS");
 }

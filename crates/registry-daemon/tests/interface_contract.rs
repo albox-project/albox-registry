@@ -210,7 +210,7 @@ fn registry_interface_contract() {
     let (bus, broker) = start_broker(tmp.path());
     let cfg = config(tmp.path(), bus.clone());
     let db_path = cfg.db.clone();
-    let handle = thread::spawn(move || {
+    let _handle = thread::spawn(move || {
         let _ = server::serve(cfg);
     });
 
@@ -370,7 +370,6 @@ fn registry_interface_contract() {
     drop(writer);
     drop(other);
     broker.shutdown();
-    let _ = handle.join();
 
     // Degraded startup: all 5 ops return registry_bad_declaration.
     let bad = TempDir::new("degraded");
@@ -385,7 +384,7 @@ fn registry_interface_contract() {
         allow_nonroot_owner: true,
         broker_uid: unsafe { libc::geteuid() },
     };
-    let bad_handle = thread::spawn(move || {
+    let _bad_handle = thread::spawn(move || {
         let _ = server::serve(bad_cfg);
     });
     let mut bad_client = connect_ready(&bad_bus, "com.albox.system.reader");
@@ -400,7 +399,6 @@ fn registry_interface_contract() {
     }
     drop(bad_client);
     bad_broker.shutdown();
-    let _ = bad_handle.join();
 
     println!("REGISTRY_INTERFACE_CONTRACT PASS");
 }
