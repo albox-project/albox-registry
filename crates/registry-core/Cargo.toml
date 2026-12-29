@@ -5,6 +5,7 @@ edition = "2021"
 
 [dependencies]
 albox-ipc = "0.1.0"
+albox-registry-api = { path = "../albox-registry-api" }
 libc = "0.2"
 regex = "1"
 rusqlite = "0.32"

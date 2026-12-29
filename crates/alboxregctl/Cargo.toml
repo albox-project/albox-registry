@@ -9,6 +9,7 @@ path = "src/main.rs"
 
 [dependencies]
 albox-ipc = "0.1.0"
+albox-registry-api = { path = "../albox-registry-api" }
 libc = "0.2"
 serde_json = "1"
 

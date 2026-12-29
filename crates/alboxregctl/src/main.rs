@@ -1,4 +1,5 @@
 use albox_ipc::{BusClient, Error};
+use albox_registry_api::{GetPayload, ListPayload, RegistryClient, SetPayload};
 use serde_json::{json, Value};
 use std::{path::PathBuf, time::Duration};
 
@@ -102,11 +103,6 @@ fn run() -> u8 {
             return 2;
         }
     };
-    let (op, payload) = match &args.cmd {
-        Cmd::Get(key) => ("get", json!({"key":key})),
-        Cmd::Set(key, value) => ("set", json!({"key":key,"value":value})),
-        Cmd::List => ("list", json!({})),
-    };
     let mut client = match BusClient::connect(
         &args.bus,
         hello_id(unsafe { libc::geteuid() }),
@@ -119,42 +115,83 @@ fn run() -> u8 {
             return exit;
         }
     };
-    let reply = match client.request("com.albox.system.registry", op, payload, REQUEST_TIMEOUT) {
-        Ok(m) => m,
-        Err(e) => {
-            let (code, exit, reason) = classify(e, false);
-            print_failure(args.json, &code, &reason);
-            return exit;
-        }
-    };
-    let failed_rows = reply
-        .payload
-        .get("keys")
-        .and_then(Value::as_array)
-        .is_some_and(|rows| rows.iter().any(|r| r.get("error").is_some()));
-    if args.json {
-        println!("{}", reply.payload);
-        return if failed_rows { 1 } else { 0 };
-    }
+    let mut reg = RegistryClient::new(&mut client);
     match args.cmd {
+        Cmd::Get(key) => {
+            let reply = match reg.get(&GetPayload { key: key.clone() }, REQUEST_TIMEOUT) {
+                Ok(r) => r,
+                Err(e) => {
+                    let (code, exit, reason) = classify(e, false);
+                    print_failure(args.json, &code, &reason);
+                    return exit;
+                }
+            };
+            if args.json {
+                println!(
+                    "{}",
+                    serde_json::to_value(&reply).expect("generated get reply serializes")
+                );
+            } else {
+                println!("OK {key} = {}", value_text(&reply.value));
+            }
+            0
+        }
+        Cmd::Set(key, value) => {
+            let reply = match reg.set(
+                &SetPayload {
+                    key: key.clone(),
+                    value: Value::String(value),
+                },
+                REQUEST_TIMEOUT,
+            ) {
+                Ok(r) => r,
+                Err(e) => {
+                    let (code, exit, reason) = classify(e, false);
+                    print_failure(args.json, &code, &reason);
+                    return exit;
+                }
+            };
+            if args.json {
+                println!(
+                    "{}",
+                    serde_json::to_value(&reply).expect("generated set reply serializes")
+                );
+            } else {
+                println!("OK {key} = {}", value_text(&reply.value));
+            }
+            0
+        }
         Cmd::List => {
+            let reply = match reg.list(&ListPayload {}, REQUEST_TIMEOUT) {
+                Ok(r) => r,
+                Err(e) => {
+                    let (code, exit, reason) = classify(e, false);
+                    print_failure(args.json, &code, &reason);
+                    return exit;
+                }
+            };
+            let failed_rows = reply.keys.iter().any(|r| r.error.is_some());
+            if args.json {
+                println!(
+                    "{}",
+                    serde_json::to_value(&reply).expect("generated list reply serializes")
+                );
+                return if failed_rows { 1 } else { 0 };
+            }
             let mut exit = 0;
-            if let Some(rows) = reply.payload.get("keys").and_then(Value::as_array) {
-                for row in rows {
-                    let key = row.get("key").and_then(Value::as_str).unwrap_or("");
-                    if let Some(error) = row.get("error").and_then(Value::as_str) {
-                        println!("FAILED {error}: {key}");
-                        exit = 1;
-                    } else {
-                        println!("OK {key} = {}", value_text(&row["value"]));
-                    }
+            for row in &reply.keys {
+                if let Some(error) = row.error.as_deref() {
+                    println!("FAILED {error}: {}", row.key);
+                    exit = 1;
+                } else {
+                    println!(
+                        "OK {} = {}",
+                        row.key,
+                        value_text(row.value.as_ref().unwrap_or(&Value::Null))
+                    );
                 }
             }
             exit
-        }
-        Cmd::Get(key) | Cmd::Set(key, _) => {
-            println!("OK {key} = {}", value_text(&reply.payload["value"]));
-            0
         }
     }
 }

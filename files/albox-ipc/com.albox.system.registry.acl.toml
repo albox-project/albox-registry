@@ -1,0 +1,12 @@
+schema = 1
+service = "com.albox.system.registry"
+
+[requests]
+get = ["any"]
+set = ["any"]
+list = ["any"]
+subscribe = ["any"]
+unsubscribe = ["any"]
+
+[events.changed]
+to = ["any"]

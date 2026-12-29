@@ -12,9 +12,11 @@ path = "src/main.rs"
 
 [dependencies]
 albox-ipc = "0.1.0"
+albox-registry-api = { path = "../albox-registry-api" }
 libc = "0.2"
 registry-core = { path = "../registry-core" }
 serde_json = "1"
 
 [dev-dependencies]
+albox-ipc-codegen = "0.1.0"
 rusqlite = { version = "0.32", default-features = false }

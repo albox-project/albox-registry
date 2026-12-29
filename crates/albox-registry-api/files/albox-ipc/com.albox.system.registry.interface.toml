@@ -1,0 +1,106 @@
+schema = 1
+service = "com.albox.system.registry"
+version = 1
+
+[requests.get]
+strict_request = false
+errors = [
+    "invalid_request",
+    "unknown_key",
+    "permission_denied",
+    "registry_type_mismatch",
+    "registry_corrupt",
+    "registry_locked",
+    "registry_bad_declaration",
+]
+
+[requests.get.payload]
+key = { type = "string" }
+
+[requests.get.reply]
+key = { type = "string" }
+value = { type = "any" }
+revision = { type = "uint" }
+type = { type = "string" }
+
+[requests.set]
+strict_request = false
+errors = [
+    "invalid_request",
+    "unknown_key",
+    "permission_denied",
+    "invalid_value",
+    "registry_type_mismatch",
+    "registry_corrupt",
+    "registry_locked",
+    "registry_bad_declaration",
+]
+
+[requests.set.payload]
+key = { type = "string" }
+value = { type = "any" }
+
+[requests.set.reply]
+key = { type = "string" }
+value = { type = "any" }
+revision = { type = "uint" }
+
+[requests.list]
+strict_request = false
+errors = [
+    "permission_denied",
+    "registry_corrupt",
+    "registry_locked",
+    "registry_bad_declaration",
+]
+
+[requests.list.payload]
+
+[requests.list.reply]
+keys = { type = "array", items = { type = "object", fields = { key = { type = "string" }, value = { type = "any", required = false }, revision = { type = "uint", required = false }, type = { type = "string", required = false }, error = { type = "string", required = false } } } }
+
+[requests.subscribe]
+strict_request = false
+errors = [
+    "invalid_request",
+    "unknown_key",
+    "permission_denied",
+    "too_many_subscribers",
+    "registry_type_mismatch",
+    "registry_corrupt",
+    "registry_locked",
+    "registry_bad_declaration",
+]
+
+[requests.subscribe.payload]
+keys = { type = "array", items = "string" }
+epoch = { type = "any", required = false }
+after_seq = { type = "any", required = false }
+
+[requests.subscribe.reply]
+snapshot = { type = "array", items = { type = "object", fields = { key = { type = "string" }, value = { type = "any" }, revision = { type = "uint" }, type = { type = "string" } } } }
+epoch = { type = "uint" }
+seq = { type = "uint" }
+gap = { type = "bool" }
+
+[requests.unsubscribe]
+strict_request = false
+errors = [
+    "permission_denied",
+    "registry_corrupt",
+    "registry_locked",
+    "registry_bad_declaration",
+]
+
+[requests.unsubscribe.payload]
+
+[requests.unsubscribe.reply]
+
+[events.changed]
+subscribed_via = "subscribe"
+wrapped = true
+
+[events.changed.payload]
+epoch = { type = "uint" }
+seq = { type = "uint" }
+data = { type = "object", fields = { key = { type = "string" }, value = { type = "any" }, revision = { type = "uint" } } }
