@@ -1,12 +1,12 @@
 use albox_ipc::{BusClient, Error};
 use albox_registry_api::{GetPayload, ListPayload, RegistryClient, SetPayload};
 use serde_json::{json, Value};
-use std::{path::PathBuf, time::Duration};
+use std::{path::{Path, PathBuf}, time::Duration};
 
 const DEFAULT_BUS: &str = "/run/albox/ipc-broker.sock";
 const CONNECT_WAIT: Duration = Duration::from_secs(2);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
-const USAGE: &str = "Usage: alboxregctl [--bus PATH] [--json] (get KEY | set KEY VALUE | list)";
+const USAGE: &str = "Usage: alboxregctl [--bus PATH] [--broker-uid UID] [--json] (get KEY | set KEY VALUE | list)";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Cmd {
@@ -17,6 +17,7 @@ enum Cmd {
 #[derive(Debug)]
 struct Args {
     bus: PathBuf,
+    broker_uid: Option<u32>,
     json: bool,
     cmd: Cmd,
 }
@@ -32,11 +33,19 @@ fn hello_id(euid: u32) -> &'static str {
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
     let mut args = args.into_iter().peekable();
     let mut bus = PathBuf::from(DEFAULT_BUS);
+    let mut broker_uid = None;
     let mut as_json = false;
     let mut positional = Vec::new();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--bus" => bus = PathBuf::from(args.next().ok_or("missing path after --bus")?),
+            "--broker-uid" => {
+                let raw = args.next().ok_or("missing uid after --broker-uid")?;
+                let uid = raw
+                    .parse::<u32>()
+                    .map_err(|_| format!("invalid --broker-uid value {raw}"))?;
+                broker_uid = Some(uid);
+            }
             "--json" => as_json = true,
             "--help" => return Err("help".into()),
             x if x.starts_with('-') => return Err(format!("unknown option {x}")),
@@ -54,6 +63,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
     };
     Ok(Args {
         bus,
+        broker_uid,
         json: as_json,
         cmd,
     })
@@ -71,6 +81,7 @@ fn classify(err: Error, connecting: bool) -> (String, u8, String) {
             (code, exit, message)
         }
         Error::Timeout => ("timeout".into(), 3, "operation timed out".into()),
+        Error::UnexpectedPeerUid { .. } => ("unexpected_peer_uid".into(), 3, reason),
         Error::Io(_) if connecting => ("bus_unreachable".into(), 3, reason),
         Error::Closed | Error::Io(_) => ("bus_closed".into(), 3, reason),
         _ => ("bus_closed".into(), 3, reason),
@@ -91,6 +102,14 @@ fn value_text(v: &Value) -> String {
         .unwrap_or_else(|| v.to_string())
 }
 
+fn resolve_broker_uid(override_uid: Option<u32>, path: &Path) -> Result<u32, (String, u8, String)> {
+    match override_uid {
+        Some(uid) => Ok(uid),
+        None => albox_ipc::broker::read_broker_uid(path, 0)
+            .map_err(|e| ("broker_uid_unavailable".into(), 3, format!("broker uid: {e}"))),
+    }
+}
+
 fn run() -> u8 {
     let args = match parse_args(std::env::args().skip(1)) {
         Ok(args) => args,
@@ -103,10 +122,21 @@ fn run() -> u8 {
             return 2;
         }
     };
+    let broker_uid = match resolve_broker_uid(
+        args.broker_uid,
+        Path::new(albox_ipc::broker::BROKER_UID_FILE),
+    ) {
+        Ok(uid) => uid,
+        Err((code, exit, reason)) => {
+            print_failure(args.json, &code, &reason);
+            return exit;
+        }
+    };
     let mut client = match BusClient::connect(
         &args.bus,
         hello_id(unsafe { libc::geteuid() }),
         CONNECT_WAIT,
+        broker_uid,
     ) {
         Ok(c) => c,
         Err(e) => {
@@ -228,5 +258,43 @@ mod tests {
             assert_eq!(code, expected);
             assert_eq!(exit, 3);
         }
+    }
+
+    #[test]
+    fn parse_args_broker_uid() {
+        let omitted = super::parse_args(["list".into()]).unwrap();
+        assert_eq!(omitted.broker_uid, None);
+
+        let valid = super::parse_args(["--broker-uid".into(), "42".into(), "list".into()]).unwrap();
+        assert_eq!(valid.broker_uid, Some(42));
+
+        assert!(super::parse_args(["--broker-uid".into()]).is_err());
+        for bad in ["abc", "-1", "4294967296"] {
+            assert!(
+                super::parse_args(["--broker-uid".into(), bad.into(), "list".into()]).is_err(),
+                "expected error for {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn classify_unexpected_peer_uid() {
+        let (code, exit, _) = super::classify(
+            albox_ipc::Error::UnexpectedPeerUid {
+                expected: 42,
+                got: 1000,
+            },
+            true,
+        );
+        assert_eq!((code.as_str(), exit), ("unexpected_peer_uid", 3));
+    }
+
+    #[test]
+    fn resolve_broker_uid_missing_file_fails_closed() {
+        let path = std::path::Path::new("/nonexistent/albox-ipc-broker/broker-uid");
+        assert_eq!(super::resolve_broker_uid(Some(42), path), Ok(42));
+        let (code, exit, reason) = super::resolve_broker_uid(None, path).unwrap_err();
+        assert_eq!((code.as_str(), exit), ("broker_uid_unavailable", 3));
+        assert!(reason.starts_with("broker uid: "), "unexpected reason: {reason}");
     }
 }

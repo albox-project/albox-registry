@@ -93,11 +93,12 @@ fn config(root: &Path, bus: PathBuf) -> server::Config {
         db: root.join("registry.db"),
         bus,
         allow_nonroot_owner: true,
+        broker_uid: unsafe { libc::geteuid() },
     }
 }
 
 fn connect_ready(bus: &Path, id: &str) -> BusClient {
-    let mut c = BusClient::connect(bus, id, Duration::from_secs(2)).unwrap();
+    let mut c = BusClient::connect(bus, id, Duration::from_secs(2), unsafe { libc::geteuid() }).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         match req(&mut c, "list", json!({})) {
@@ -382,6 +383,7 @@ fn registry_interface_contract() {
         db: bad.path().join("registry.db"),
         bus: bad_bus.clone(),
         allow_nonroot_owner: true,
+        broker_uid: unsafe { libc::geteuid() },
     };
     let bad_handle = thread::spawn(move || {
         let _ = server::serve(bad_cfg);

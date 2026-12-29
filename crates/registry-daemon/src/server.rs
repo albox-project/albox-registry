@@ -15,6 +15,7 @@ pub struct Config {
     pub db: PathBuf,
     pub bus: PathBuf,
     pub allow_nonroot_owner: bool,
+    pub broker_uid: u32,
 }
 pub fn serve(cfg: Config) -> Result<(), String> {
     let initial = validate_declarations(&cfg.decl_dir, cfg.allow_nonroot_owner)
@@ -24,6 +25,7 @@ pub fn serve(cfg: Config) -> Result<(), String> {
         &cfg.bus,
         "com.albox.system.registry",
         Duration::from_secs(10),
+        cfg.broker_uid,
     )
     .map_err(|e| e.to_string())?;
     let mut subs: BTreeMap<String, Vec<String>> = BTreeMap::new();

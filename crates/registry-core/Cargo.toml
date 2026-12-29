@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-albox-ipc = "0.1.0"
+albox-ipc = "0.2.0"
 albox-registry-api = { path = "../albox-registry-api" }
 libc = "0.2"
 regex = "1"

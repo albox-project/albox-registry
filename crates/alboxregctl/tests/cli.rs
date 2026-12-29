@@ -121,6 +121,7 @@ fn setup(root: &Path, _registry_exe: &Path) -> (PathBuf, Broker) {
         db: root.join("registry.db"),
         bus: bus.clone(),
         allow_nonroot_owner: true,
+        broker_uid: unsafe { libc::geteuid() },
     };
     thread::spawn(move || {
         let _ = server::serve(cfg);
@@ -132,6 +133,8 @@ fn spawn_cli(bus: &Path, args: &[&str]) -> ChildGuard {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_alboxregctl"));
     cmd.arg("--bus")
         .arg(bus)
+        .arg("--broker-uid")
+        .arg(unsafe { libc::geteuid() }.to_string())
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -300,7 +303,7 @@ fn list_row_errors() {
     let test_exe = fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
     let (bus, broker) = broker(&root.0, &test_exe);
     let mut fake =
-        BusClient::connect(&bus, "com.albox.system.registry", Duration::from_secs(2)).unwrap();
+        BusClient::connect(&bus, "com.albox.system.registry", Duration::from_secs(2), unsafe { libc::geteuid() }).unwrap();
     let payload = json!({"keys":[{"key":"demo.g.broken","error":"store_error"}]});
 
     let plain = spawn_cli(&bus, &["list"]);
@@ -343,7 +346,7 @@ fn busy() {
         unsafe { libc::getuid() },
     );
     let mut fake =
-        BusClient::connect(&bus, "com.albox.system.registry", Duration::from_secs(2)).unwrap();
+        BusClient::connect(&bus, "com.albox.system.registry", Duration::from_secs(2), unsafe { libc::geteuid() }).unwrap();
     let first = spawn_cli(&bus, &["get", "demo.g.num"]);
     let req = fake.recv(Duration::from_secs(4)).unwrap();
     assert_eq!(req.kind, Kind::Request);
@@ -373,4 +376,27 @@ fn busy() {
     drop(fake);
     drop(broker);
     println!("ALBOXREGCTL_BUSY PASS");
+}
+
+#[test]
+fn wrong_broker_uid_fails_closed() {
+    assert_nonroot();
+    let root = Temp::new();
+    let exe = fs::canonicalize(env!("CARGO_BIN_EXE_alboxregctl")).unwrap();
+    let (bus, _b) = setup(&root.0, &exe);
+    let wrong_uid = unsafe { libc::geteuid() }.wrapping_add(1);
+    let out = Command::new(env!("CARGO_BIN_EXE_alboxregctl"))
+        .arg("--bus")
+        .arg(&bus)
+        .arg("--broker-uid")
+        .arg(wrong_uid.to_string())
+        .args(["get", "demo.g.num"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3));
+    assert!(
+        String::from_utf8_lossy(&out.stdout).starts_with("FAILED unexpected_peer_uid: "),
+        "stdout={}",
+        String::from_utf8_lossy(&out.stdout)
+    );
 }

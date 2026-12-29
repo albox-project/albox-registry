@@ -65,6 +65,7 @@ fn config(r: &std::path::Path, bus: PathBuf) -> server::Config {
         db: r.join("registry.db"),
         bus,
         allow_nonroot_owner: true,
+        broker_uid: unsafe { libc::geteuid() },
     }
 }
 fn running(r: &std::path::Path, bus: PathBuf) -> thread::JoinHandle<()> {
@@ -82,9 +83,9 @@ fn broker_client_access() {
     let (bus, b) = broker(&r);
     let _s = running(&r, bus.clone());
     thread::sleep(Duration::from_millis(100));
-    let mut root = BusClient::connect(&bus, "root", Duration::from_secs(2)).unwrap();
+    let mut root = BusClient::connect(&bus, "root", Duration::from_secs(2), unsafe { libc::geteuid() }).unwrap();
     let mut reader =
-        BusClient::connect(&bus, "com.albox.system.reader", Duration::from_secs(2)).unwrap();
+        BusClient::connect(&bus, "com.albox.system.reader", Duration::from_secs(2), unsafe { libc::geteuid() }).unwrap();
     assert_eq!(
         req(&mut root, "get", json!({"key":"demo.group.private"}))
             .unwrap()
@@ -139,11 +140,11 @@ fn subscribe_routed() {
     let (bus, b) = broker(&r);
     let _s = running(&r, bus.clone());
     thread::sleep(Duration::from_millis(100));
-    let mut root = BusClient::connect(&bus, "root", Duration::from_secs(2)).unwrap();
+    let mut root = BusClient::connect(&bus, "root", Duration::from_secs(2), unsafe { libc::geteuid() }).unwrap();
     let mut reader =
-        BusClient::connect(&bus, "com.albox.system.reader", Duration::from_secs(2)).unwrap();
+        BusClient::connect(&bus, "com.albox.system.reader", Duration::from_secs(2), unsafe { libc::geteuid() }).unwrap();
     let mut other =
-        BusClient::connect(&bus, "com.albox.system.other", Duration::from_secs(2)).unwrap();
+        BusClient::connect(&bus, "com.albox.system.other", Duration::from_secs(2), unsafe { libc::geteuid() }).unwrap();
     let e = req(
         &mut other,
         "subscribe",
@@ -302,9 +303,9 @@ fn subscribe_routed() {
     let (bus2, b2) = broker(&r);
     let _s2 = running(&r, bus2.clone());
     thread::sleep(Duration::from_millis(100));
-    let _root2 = BusClient::connect(&bus2, "root", Duration::from_secs(2)).unwrap();
+    let _root2 = BusClient::connect(&bus2, "root", Duration::from_secs(2), unsafe { libc::geteuid() }).unwrap();
     let mut other2 =
-        BusClient::connect(&bus2, "com.albox.system.other", Duration::from_secs(2)).unwrap();
+        BusClient::connect(&bus2, "com.albox.system.other", Duration::from_secs(2), unsafe { libc::geteuid() }).unwrap();
     let next = req(
         &mut other2,
         "subscribe",
@@ -342,6 +343,7 @@ fn subscriber_limit_and_replacement() {
                 &bus,
                 format!("com.albox.system.sub-{n:02}"),
                 Duration::from_secs(2),
+                unsafe { libc::geteuid() },
             )
             .unwrap()
         })
@@ -399,4 +401,25 @@ fn wait_or_die() {
     assert!(worker.is_finished(), "serve must stop when broker closes");
     worker.join().expect("server exits cleanly");
     println!("REGISTRY_WAIT_OR_DIE PASS")
+}
+
+#[test]
+fn wrong_broker_uid_fails_closed() {
+    let r = temp("wrong-uid");
+    let (bus, b) = broker(&r);
+    let mut c = config(&r, bus);
+    c.broker_uid = unsafe { libc::geteuid() }.wrapping_add(1);
+    let handle = thread::spawn(move || server::serve(c));
+    let start = Instant::now();
+    while !handle.is_finished() && start.elapsed() < Duration::from_secs(2) {
+        thread::sleep(Duration::from_millis(20));
+    }
+    let finished = handle.is_finished();
+    b.shutdown();
+    assert!(finished, "serve must fail promptly on unexpected broker uid");
+    let err = handle.join().unwrap().unwrap_err();
+    assert!(
+        err.contains("unexpected peer uid"),
+        "unexpected error: {err}"
+    );
 }
