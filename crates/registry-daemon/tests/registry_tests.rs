@@ -86,7 +86,11 @@ fn start_broker_with_ids(
     cfg.max_connections = max_connections;
     Broker::start(cfg).unwrap()
 }
-fn wait_req(c: &mut BusClient, op: &str, p: serde_json::Value) -> Result<albox_ipc::Message, Error> {
+fn wait_req(
+    c: &mut BusClient,
+    op: &str,
+    p: serde_json::Value,
+) -> Result<albox_ipc::Message, Error> {
     let deadline = Instant::now() + Duration::from_secs(4);
     loop {
         match req(c, op, p.clone()) {
@@ -107,9 +111,17 @@ fn broker_client_access() {
     let (bus, b) = broker(&r);
     let _s = running(&r, bus.clone());
     thread::sleep(Duration::from_millis(100));
-    let mut root = BusClient::connect(&bus, "root", Duration::from_secs(2), unsafe { libc::geteuid() }).unwrap();
-    let mut reader =
-        BusClient::connect(&bus, "com.albox.system.reader", Duration::from_secs(2), unsafe { libc::geteuid() }).unwrap();
+    let mut root = BusClient::connect(&bus, "root", Duration::from_secs(2), unsafe {
+        libc::geteuid()
+    })
+    .unwrap();
+    let mut reader = BusClient::connect(
+        &bus,
+        "com.albox.system.reader",
+        Duration::from_secs(2),
+        unsafe { libc::geteuid() },
+    )
+    .unwrap();
     assert_eq!(
         req(&mut root, "get", json!({"key":"demo.group.private"}))
             .unwrap()
@@ -164,11 +176,24 @@ fn subscribe_routed() {
     let (bus, b) = broker(&r);
     let _s = running(&r, bus.clone());
     thread::sleep(Duration::from_millis(100));
-    let mut root = BusClient::connect(&bus, "root", Duration::from_secs(2), unsafe { libc::geteuid() }).unwrap();
-    let mut reader =
-        BusClient::connect(&bus, "com.albox.system.reader", Duration::from_secs(2), unsafe { libc::geteuid() }).unwrap();
-    let mut other =
-        BusClient::connect(&bus, "com.albox.system.other", Duration::from_secs(2), unsafe { libc::geteuid() }).unwrap();
+    let mut root = BusClient::connect(&bus, "root", Duration::from_secs(2), unsafe {
+        libc::geteuid()
+    })
+    .unwrap();
+    let mut reader = BusClient::connect(
+        &bus,
+        "com.albox.system.reader",
+        Duration::from_secs(2),
+        unsafe { libc::geteuid() },
+    )
+    .unwrap();
+    let mut other = BusClient::connect(
+        &bus,
+        "com.albox.system.other",
+        Duration::from_secs(2),
+        unsafe { libc::geteuid() },
+    )
+    .unwrap();
     let e = req(
         &mut other,
         "subscribe",
@@ -327,9 +352,17 @@ fn subscribe_routed() {
     let (bus2, b2) = broker(&r2);
     let _s2 = running(&r, bus2.clone());
     thread::sleep(Duration::from_millis(100));
-    let _root2 = BusClient::connect(&bus2, "root", Duration::from_secs(2), unsafe { libc::geteuid() }).unwrap();
-    let mut other2 =
-        BusClient::connect(&bus2, "com.albox.system.other", Duration::from_secs(2), unsafe { libc::geteuid() }).unwrap();
+    let _root2 = BusClient::connect(&bus2, "root", Duration::from_secs(2), unsafe {
+        libc::geteuid()
+    })
+    .unwrap();
+    let mut other2 = BusClient::connect(
+        &bus2,
+        "com.albox.system.other",
+        Duration::from_secs(2),
+        unsafe { libc::geteuid() },
+    )
+    .unwrap();
     let next = req(
         &mut other2,
         "subscribe",
@@ -410,7 +443,12 @@ fn subscriber_limit_and_replacement() {
         unsafe { libc::geteuid() },
     )
     .unwrap();
-    wait_req(&mut sub0, "subscribe", json!({"keys":["demo.group.public"]})).unwrap();
+    wait_req(
+        &mut sub0,
+        "subscribe",
+        json!({"keys":["demo.group.public"]}),
+    )
+    .unwrap();
     drop(sub0);
     b2.shutdown();
     println!("REGISTRY_SUBSCRIBER_LIMIT PASS");
@@ -448,7 +486,10 @@ fn wrong_broker_uid_fails_closed() {
     }
     let finished = handle.is_finished();
     b.shutdown();
-    assert!(finished, "serve must fail promptly on unexpected broker uid");
+    assert!(
+        finished,
+        "serve must fail promptly on unexpected broker uid"
+    );
     let err = handle.join().unwrap().unwrap_err();
     assert!(
         err.contains("unexpected peer uid"),
@@ -499,9 +540,10 @@ fn daemon_process_reconnects_and_honors_sigterm() {
     let mut guard = ChildGuard(Some(child));
     let pid = guard.0.as_ref().unwrap().id();
 
-    let mut root =
-        BusClient::connect(&bus, "root", Duration::from_secs(2), unsafe { libc::geteuid() })
-            .unwrap();
+    let mut root = BusClient::connect(&bus, "root", Duration::from_secs(2), unsafe {
+        libc::geteuid()
+    })
+    .unwrap();
     let mut reader = BusClient::connect(
         &bus,
         "com.albox.system.reader",
@@ -511,7 +553,12 @@ fn daemon_process_reconnects_and_honors_sigterm() {
     .unwrap();
     wait_req(&mut root, "get", json!({"key":"demo.group.public"})).unwrap();
 
-    req(&mut root, "set", json!({"key":"demo.group.public","value":42})).unwrap();
+    req(
+        &mut root,
+        "set",
+        json!({"key":"demo.group.public","value":42}),
+    )
+    .unwrap();
     assert_eq!(
         req(&mut reader, "get", json!({"key":"demo.group.public"}))
             .unwrap()
@@ -527,7 +574,12 @@ fn daemon_process_reconnects_and_honors_sigterm() {
     .payload;
     let before_epoch = sub1["epoch"].as_u64().unwrap();
     let seq = sub1["seq"].as_u64().unwrap();
-    req(&mut root, "set", json!({"key":"demo.group.public","value":43})).unwrap();
+    req(
+        &mut root,
+        "set",
+        json!({"key":"demo.group.public","value":43}),
+    )
+    .unwrap();
     let ev1 = reader.recv(Duration::from_secs(2)).unwrap();
     assert_eq!(ev1.op, "changed");
     assert_eq!(ev1.payload["epoch"], before_epoch);
@@ -545,9 +597,10 @@ fn daemon_process_reconnects_and_honors_sigterm() {
     );
 
     let b2 = start_broker_with_ids(&bus, &ids, 32);
-    let mut root2 =
-        BusClient::connect(&bus, "root", Duration::from_secs(2), unsafe { libc::geteuid() })
-            .unwrap();
+    let mut root2 = BusClient::connect(&bus, "root", Duration::from_secs(2), unsafe {
+        libc::geteuid()
+    })
+    .unwrap();
     let got2 = wait_req(&mut root2, "get", json!({"key":"demo.group.public"})).unwrap();
     assert_eq!(got2.payload["value"], 43);
 
@@ -558,7 +611,12 @@ fn daemon_process_reconnects_and_honors_sigterm() {
         unsafe { libc::geteuid() },
     )
     .unwrap();
-    req(&mut root2, "set", json!({"key":"demo.group.public","value":44})).unwrap();
+    req(
+        &mut root2,
+        "set",
+        json!({"key":"demo.group.public","value":44}),
+    )
+    .unwrap();
     assert!(matches!(
         reader2.recv(Duration::from_millis(150)),
         Err(Error::Timeout)
@@ -574,7 +632,12 @@ fn daemon_process_reconnects_and_honors_sigterm() {
     assert_eq!(sub2["epoch"].as_u64().unwrap(), before_epoch);
     assert_eq!(sub2["gap"], false);
 
-    req(&mut root2, "set", json!({"key":"demo.group.public","value":45})).unwrap();
+    req(
+        &mut root2,
+        "set",
+        json!({"key":"demo.group.public","value":45}),
+    )
+    .unwrap();
     let ev2 = reader2.recv(Duration::from_secs(2)).unwrap();
     assert_eq!(ev2.op, "changed");
     assert_eq!(ev2.from.as_deref(), Some("com.albox.system.registry"));
@@ -681,7 +744,9 @@ fn send_failure_does_not_exit_daemon() {
     fs::create_dir_all(&d).unwrap();
     let mut decl = String::new();
     for i in 0..22 {
-        decl.push_str(&format!("\"big.k{i}\"={{type='string',default='',read='public'}}\n"));
+        decl.push_str(&format!(
+            "\"big.k{i}\"={{type='string',default='',read='public'}}\n"
+        ));
     }
     fs::write(d.join("big.toml"), decl).unwrap();
     let cfg = server::Config {
@@ -694,16 +759,25 @@ fn send_failure_does_not_exit_daemon() {
     let worker = thread::spawn(move || {
         let _ = server::serve(cfg);
     });
-    let mut root =
-        BusClient::connect(&bus, "root", Duration::from_secs(2), unsafe { libc::geteuid() })
-            .unwrap();
+    let mut root = BusClient::connect(&bus, "root", Duration::from_secs(2), unsafe {
+        libc::geteuid()
+    })
+    .unwrap();
     wait_req(&mut root, "get", json!({"key":"big.big.k0"})).unwrap();
     let val = "x".repeat(3500);
     for i in 0..22 {
-        req(&mut root, "set", json!({"key": format!("big.big.k{i}"), "value": val})).unwrap();
+        req(
+            &mut root,
+            "set",
+            json!({"key": format!("big.big.k{i}"), "value": val}),
+        )
+        .unwrap();
     }
     let _ = req(&mut root, "list", json!({}));
-    assert!(!worker.is_finished(), "daemon must not exit on send failure");
+    assert!(
+        !worker.is_finished(),
+        "daemon must not exit on send failure"
+    );
     let got = wait_req(&mut root, "get", json!({"key":"big.big.k0"})).unwrap();
     assert_eq!(got.payload["value"], val);
     drop(root);

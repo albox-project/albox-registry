@@ -126,7 +126,22 @@ fn setup(root: &Path, _registry_exe: &Path) -> (PathBuf, Broker) {
     thread::spawn(move || {
         let _ = server::serve(cfg);
     });
-    thread::sleep(Duration::from_millis(150));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let out = cli(&bus, &["get", "demo.g.num"]);
+        if out.status.code() == Some(0) {
+            break;
+        }
+        if Instant::now() >= deadline {
+            panic!(
+                "registry did not become ready in time: code={:?} stdout={} stderr={}",
+                out.status.code(),
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
     (bus, broker)
 }
 fn spawn_cli(bus: &Path, args: &[&str]) -> ChildGuard {
@@ -302,8 +317,13 @@ fn list_row_errors() {
     let root = Temp::new();
     let test_exe = fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
     let (bus, broker) = broker(&root.0, &test_exe);
-    let mut fake =
-        BusClient::connect(&bus, "com.albox.system.registry", Duration::from_secs(2), unsafe { libc::geteuid() }).unwrap();
+    let mut fake = BusClient::connect(
+        &bus,
+        "com.albox.system.registry",
+        Duration::from_secs(2),
+        unsafe { libc::geteuid() },
+    )
+    .unwrap();
     let payload = json!({"keys":[{"key":"demo.g.broken","error":"store_error"}]});
 
     let plain = spawn_cli(&bus, &["list"]);
@@ -345,8 +365,13 @@ fn busy() {
         &fs::canonicalize(std::env::current_exe().unwrap()).unwrap(),
         unsafe { libc::getuid() },
     );
-    let mut fake =
-        BusClient::connect(&bus, "com.albox.system.registry", Duration::from_secs(2), unsafe { libc::geteuid() }).unwrap();
+    let mut fake = BusClient::connect(
+        &bus,
+        "com.albox.system.registry",
+        Duration::from_secs(2),
+        unsafe { libc::geteuid() },
+    )
+    .unwrap();
     let first = spawn_cli(&bus, &["get", "demo.g.num"]);
     let req = fake.recv(Duration::from_secs(4)).unwrap();
     assert_eq!(req.kind, Kind::Request);

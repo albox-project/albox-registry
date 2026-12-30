@@ -1,12 +1,16 @@
 use albox_ipc::{BusClient, Error};
 use albox_registry_api::{GetPayload, ListPayload, RegistryClient, SetPayload};
 use serde_json::{json, Value};
-use std::{path::{Path, PathBuf}, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 const DEFAULT_BUS: &str = "/run/albox/ipc-broker.sock";
 const CONNECT_WAIT: Duration = Duration::from_secs(2);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
-const USAGE: &str = "Usage: alboxregctl [--bus PATH] [--broker-uid UID] [--json] (get KEY | set KEY VALUE | list)";
+const USAGE: &str =
+    "Usage: alboxregctl [--bus PATH] [--broker-uid UID] [--json] (get KEY | set KEY VALUE | list)";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Cmd {
@@ -105,8 +109,13 @@ fn value_text(v: &Value) -> String {
 fn resolve_broker_uid(override_uid: Option<u32>, path: &Path) -> Result<u32, (String, u8, String)> {
     match override_uid {
         Some(uid) => Ok(uid),
-        None => albox_ipc::broker::read_broker_uid(path, 0)
-            .map_err(|e| ("broker_uid_unavailable".into(), 3, format!("broker uid: {e}"))),
+        None => albox_ipc::broker::read_broker_uid(path, 0).map_err(|e| {
+            (
+                "broker_uid_unavailable".into(),
+                3,
+                format!("broker uid: {e}"),
+            )
+        }),
     }
 }
 
@@ -295,6 +304,9 @@ mod tests {
         assert_eq!(super::resolve_broker_uid(Some(42), path), Ok(42));
         let (code, exit, reason) = super::resolve_broker_uid(None, path).unwrap_err();
         assert_eq!((code.as_str(), exit), ("broker_uid_unavailable", 3));
-        assert!(reason.starts_with("broker uid: "), "unexpected reason: {reason}");
+        assert!(
+            reason.starts_with("broker uid: "),
+            "unexpected reason: {reason}"
+        );
     }
 }
