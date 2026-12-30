@@ -98,7 +98,8 @@ fn config(root: &Path, bus: PathBuf) -> server::Config {
 }
 
 fn connect_ready(bus: &Path, id: &str) -> BusClient {
-    let mut c = BusClient::connect(bus, id, Duration::from_secs(2), unsafe { libc::geteuid() }).unwrap();
+    let mut c =
+        BusClient::connect(bus, id, Duration::from_secs(2), unsafe { libc::geteuid() }).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         match req(&mut c, "list", json!({})) {
@@ -146,9 +147,9 @@ fn repo_root() -> PathBuf {
 fn registry_interface_contract() {
     // Schema, ACL, literal op/event checks, exact ACL equality, round-trip.
     let root = repo_root();
-    let iface_src = fs::read_to_string(
-        root.join("crates/albox-registry-api/files/albox-ipc/com.albox.system.registry.interface.toml"),
-    )
+    let iface_src = fs::read_to_string(root.join(
+        "crates/albox-registry-api/files/albox-ipc/com.albox.system.registry.interface.toml",
+    ))
     .unwrap();
     let acl_src =
         fs::read_to_string(root.join("files/albox-ipc/com.albox.system.registry.acl.toml"))
@@ -174,7 +175,11 @@ fn registry_interface_contract() {
     let op_set: BTreeSet<&str> = op_names.iter().copied().collect();
     assert_eq!(acl_req_keys, op_set);
     for (k, rule) in &acl.requests {
-        assert_eq!(rule, &vec!["any".to_owned()], "request ACL mismatch for {k}");
+        assert_eq!(
+            rule,
+            &vec!["any".to_owned()],
+            "request ACL mismatch for {k}"
+        );
     }
     let acl_ev_keys: BTreeSet<&str> = acl.events.keys().map(String::as_str).collect();
     let ev_set: BTreeSet<&str> = event_names.iter().copied().collect();
@@ -198,7 +203,10 @@ fn registry_interface_contract() {
         Ok(RegistryRequest::Set(_))
     ));
     assert!(matches!(
-        parse_request(&make_req("set", json!({"key": "k", "value": 1, "extra": true}))),
+        parse_request(&make_req(
+            "set",
+            json!({"key": "k", "value": 1, "extra": true})
+        )),
         Ok(RegistryRequest::Set(_))
     ));
     assert!(parse_request(&make_req("set", json!(["k"]))).is_err());
@@ -219,9 +227,20 @@ fn registry_interface_contract() {
     let mut other = connect_ready(&bus, "com.albox.system.other");
 
     // set error precedence.
-    assert_err(req(&mut writer, "set", json!({})), "invalid_request", "missing key");
-    assert_err(req(&mut writer, "set", json!(["k"])), "invalid_request", "missing key");
-    assert_err_code(req(&mut writer, "set", json!({"key": "no.such"})), "unknown_key");
+    assert_err(
+        req(&mut writer, "set", json!({})),
+        "invalid_request",
+        "missing key",
+    );
+    assert_err(
+        req(&mut writer, "set", json!(["k"])),
+        "invalid_request",
+        "missing key",
+    );
+    assert_err_code(
+        req(&mut writer, "set", json!({"key": "no.such"})),
+        "unknown_key",
+    );
     assert_err_code(
         req(&mut other, "set", json!({"key": "demo.group.write"})),
         "permission_denied",
@@ -232,7 +251,11 @@ fn registry_interface_contract() {
         "missing value",
     );
     assert_err_code(
-        req(&mut writer, "set", json!({"key": "demo.group.write", "value": null})),
+        req(
+            &mut writer,
+            "set",
+            json!({"key": "demo.group.write", "value": null}),
+        ),
         "invalid_value",
     );
 
@@ -246,8 +269,16 @@ fn registry_interface_contract() {
     assert_eq!(set_ok.payload["value"], 7);
 
     // get rejects array/null, ignores extra field, reply matches GetReply keys.
-    assert_err(req(&mut reader, "get", json!(["k"])), "invalid_request", "missing key");
-    assert_err(req(&mut reader, "get", Value::Null), "invalid_request", "missing key");
+    assert_err(
+        req(&mut reader, "get", json!(["k"])),
+        "invalid_request",
+        "missing key",
+    );
+    assert_err(
+        req(&mut reader, "get", Value::Null),
+        "invalid_request",
+        "missing key",
+    );
     let get_msg = req(
         &mut reader,
         "get",
@@ -261,7 +292,10 @@ fn registry_interface_contract() {
         .keys()
         .map(String::as_str)
         .collect();
-    assert_eq!(get_keys, BTreeSet::from(["key", "value", "revision", "type"]));
+    assert_eq!(
+        get_keys,
+        BTreeSet::from(["key", "value", "revision", "type"])
+    );
     let _parsed_get: GetReply = serde_json::from_value(get_msg.payload).unwrap();
 
     // list accepts null/scalar/array/extra field; reply deserializes as ListReply.
@@ -330,11 +364,19 @@ fn registry_interface_contract() {
     assert!(!sub_reply.gap);
 
     // changed event from-check.
-    let _ = req(&mut writer, "set", json!({"key": "demo.group.write", "value": 9})).unwrap();
+    let _ = req(
+        &mut writer,
+        "set",
+        json!({"key": "demo.group.write", "value": 9}),
+    )
+    .unwrap();
     let ev_msg = reader.recv(Duration::from_secs(2)).unwrap();
     assert_eq!(ev_msg.kind, Kind::Event);
     let parsed_ev = parse_event(&ev_msg);
-    assert!(matches!(parsed_ev, Some(Ok(RegistryEventPayload::Changed(_)))));
+    assert!(matches!(
+        parsed_ev,
+        Some(Ok(RegistryEventPayload::Changed(_)))
+    ));
     let spoofed = Message {
         from: Some("com.albox.system.other".into()),
         ..ev_msg
@@ -351,7 +393,11 @@ fn registry_interface_contract() {
     // Per-key ACL.
     assert!(req(&mut reader, "get", json!({"key": "demo.group.private"})).is_ok());
     assert_err_code(
-        req(&mut reader, "set", json!({"key": "demo.group.private", "value": 3})),
+        req(
+            &mut reader,
+            "set",
+            json!({"key": "demo.group.private", "value": 3}),
+        ),
         "permission_denied",
     );
     assert_err_code(
@@ -359,7 +405,11 @@ fn registry_interface_contract() {
         "permission_denied",
     );
     assert_err_code(
-        req(&mut other, "subscribe", json!({"keys": ["demo.group.private"]})),
+        req(
+            &mut other,
+            "subscribe",
+            json!({"keys": ["demo.group.private"]}),
+        ),
         "permission_denied",
     );
 
@@ -395,7 +445,10 @@ fn registry_interface_contract() {
         ("subscribe", json!({"keys": ["group.public"]})),
         ("unsubscribe", json!({})),
     ] {
-        assert_err_code(req(&mut bad_client, op, payload), "registry_bad_declaration");
+        assert_err_code(
+            req(&mut bad_client, op, payload),
+            "registry_bad_declaration",
+        );
     }
     drop(bad_client);
     bad_broker.shutdown();

@@ -129,7 +129,9 @@ fn disconnect_and_clear(
     let dropped = subs.len();
     subs.clear();
     bus.disconnect();
-    eprintln!("registry broker disconnected: {err}; clearing {dropped} subscription(s) and reconnecting");
+    eprintln!(
+        "registry broker disconnected: {err}; clearing {dropped} subscription(s) and reconnecting"
+    );
 }
 
 fn handle_request(
@@ -269,7 +271,11 @@ pub fn serve(cfg: Config) -> Result<(), String> {
             None
         }
     };
-    let _ = connect_loop(&mut bus, policy, Some(Instant::now() + STARTUP_CONNECT_TIMEOUT))?;
+    let _ = connect_loop(
+        &mut bus,
+        policy,
+        Some(Instant::now() + STARTUP_CONNECT_TIMEOUT),
+    )?;
     loop {
         let (req_gen, req) = match bus.recv(RECV_TIMEOUT) {
             Ok(pair) => pair,
@@ -346,8 +352,12 @@ mod tests {
         let wrong_uid = unsafe { libc::geteuid() }.wrapping_add(1);
         let mut bus = ReconnectingBus::new(&sock, REGISTRY_ID, wrong_uid, policy);
         let start = Instant::now();
-        let err = connect_loop(&mut bus, policy, Some(Instant::now() + Duration::from_secs(2)))
-            .unwrap_err();
+        let err = connect_loop(
+            &mut bus,
+            policy,
+            Some(Instant::now() + Duration::from_secs(2)),
+        )
+        .unwrap_err();
         let elapsed = start.elapsed();
         let (accepted, bytes) = accept_thread.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
@@ -368,10 +378,15 @@ mod tests {
     fn path_too_long_stops_connect_loop_without_retry() {
         let long_path = PathBuf::from(format!("/{}.sock", "a".repeat(200)));
         let policy = reconnect_policy();
-        let mut bus = ReconnectingBus::new(&long_path, REGISTRY_ID, unsafe { libc::geteuid() }, policy);
+        let mut bus =
+            ReconnectingBus::new(&long_path, REGISTRY_ID, unsafe { libc::geteuid() }, policy);
         let start = Instant::now();
-        let err = connect_loop(&mut bus, policy, Some(Instant::now() + Duration::from_secs(2)))
-            .unwrap_err();
+        let err = connect_loop(
+            &mut bus,
+            policy,
+            Some(Instant::now() + Duration::from_secs(2)),
+        )
+        .unwrap_err();
         assert!(
             start.elapsed() < Duration::from_millis(500),
             "took too long: {:?}",

@@ -46,8 +46,7 @@ fn run() -> Result<(), String> {
                     _ => return Err(format!("unknown option {x}")),
                 }
             }
-            let broker_uid =
-                resolve_broker_uid(Path::new(albox_ipc::broker::BROKER_UID_FILE))?;
+            let broker_uid = resolve_broker_uid(Path::new(albox_ipc::broker::BROKER_UID_FILE))?;
             let cfg = server::Config {
                 decl_dir,
                 db,
@@ -69,8 +68,8 @@ mod tests {
 
     #[test]
     fn missing_broker_uid_file_fails_closed() {
-        let err = resolve_broker_uid(Path::new("/nonexistent/albox-ipc-broker/broker-uid"))
-            .unwrap_err();
+        let err =
+            resolve_broker_uid(Path::new("/nonexistent/albox-ipc-broker/broker-uid")).unwrap_err();
         assert!(err.starts_with("broker uid: "), "unexpected error: {err}");
     }
 }
